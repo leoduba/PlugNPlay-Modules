@@ -124,3 +124,73 @@ class MLCB(nn.Module):
 
     def forward(self, x_hsi: torch.Tensor, x_lidar: torch.Tensor):
         return self.hsi(x_hsi), self.lidar(x_lidar)
+ 
+def test_shape_preserved_same_channels():
+    """Same in/out channels and identical spatial size => shape is unchanged."""
+    x = torch.randn(2, 64, 32, 32)
+    y = MLC(64)(x)
+    assert y.shape == (2, 64, 32, 32), f"unexpected shape {tuple(y.shape)}"
+
+
+def test_shape_channel_change():
+    """Channel projection must work for arbitrary in/out widths."""
+    x = torch.randn(2, 3, 17, 19)          # odd spatial size, small channel count
+    y = MLC(3, 96)(x)
+    assert y.shape == (2, 96, 17, 19), f"unexpected shape {tuple(y.shape)}"
+
+
+def test_odd_channel_groupnorm():
+    """Channel counts that do not divide 32 must not crash GroupNorm."""
+    m = MLC(34, 34)
+    y = m(torch.randn(1, 34, 8, 8))
+    assert y.shape == (1, 34, 8, 8)
+
+
+def test_masked_and_non_square_input():
+    """Non-square feature maps (H != W) and batch size 1 are supported."""
+    x = torch.randn(1, 48, 13, 29)
+    y = MLC(48, 48)(x)
+    assert y.shape == (1, 48, 13, 29)
+
+
+def test_no_nan_or_inf():
+    """Forward pass must produce finite values."""
+    torch.manual_seed(0)
+    y = MLC(32)(torch.randn(2, 32, 16, 16))
+    assert torch.isfinite(y).all(), "output contains NaN/Inf"
+
+
+def test_gradients_flow():
+    """Backward pass must populate the input gradient."""
+    x = torch.randn(2, 16, 12, 12, requires_grad=True)
+    y = MLC(16, 16)(x)
+    y.sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+
+
+def test_parameter_count_is_lightweight():
+    """Sanity check that the block stays lightweight (no dense layers)."""
+    m = MLC(64, 64)
+    n = sum(p.numel() for p in m.parameters())
+    # 1x1 embed + 3x3 branch + 1x1 branch + 1x1 refine, ~ 64*64*(1+9+1+1) + norms
+    assert n < 100_000, f"unexpectedly heavy: {n} params"
+
+
+def test_mlcb_two_modalities():
+    """MLCB maps HSI and LiDAR to aligned feature maps."""
+    hsi = torch.randn(2, 30, 16, 16)
+    lidar = torch.randn(2, 4, 16, 16)
+    f_hsi, f_lidar = MLCB(30, 4, 64)(hsi, lidar)
+    assert f_hsi.shape == (2, 64, 16, 16)
+    assert f_lidar.shape == (2, 64, 16, 16)
+
+
+if __name__ == "__main__":
+    tests = [fn for name, fn in sorted(globals().items())
+             if name.startswith("test_") and callable(fn)]
+    print(f"running {len(tests)} tests on MLC\n" + "-" * 40)
+    for fn in tests:
+        fn()
+        print(f"  PASS  {fn.__name__}")
+    print("-" * 40)
+    print("ALL TESTS PASSED")
